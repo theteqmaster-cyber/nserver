@@ -1,0 +1,16 @@
+[Unit]
+Description=NServer - StudyVault PHP Web Interface
+After=network.target
+
+[Service]
+Type=simple
+User=mphatic
+WorkingDirectory=/home/mphatic/Desktop/nserver
+ExecStart=/usr/bin/php -S 0.0.0.0:8765
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/home/mphatic/Desktop/nserver/nserver.log
+StandardError=append:/home/mphatic/Desktop/nserver/nserver.log
+
+[Install]
+WantedBy=multi-user.target
