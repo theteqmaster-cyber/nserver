@@ -1,4 +1,6 @@
 <?php
+require_once('/var/www/html/ci_guard.php');
+
 // NServer — Web version of Notak
 // HTML shell only. All data loaded via api.php REST calls from JS.
 ?>
@@ -9,8 +11,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>NServer — Study Hub</title>
     <meta name="description" content="NServer: web interface for your Notak StudyVault. Access files, notes, calendar and sessions from any device on your local network.">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body>
@@ -28,7 +28,7 @@
         <span id="header-view-label">Dashboard</span>
     </div>
     <div id="header-right">
-        <a href="http://mphatic.local" class="header-icon-link" title="Mphatic Local">🌍</a>
+        <a href="/" class="header-icon-link" title="Gateway">🌍</a>
         <div id="header-weather">
             <span id="weather-icon">☁</span>
             <span id="weather-temp">--°C</span>
@@ -162,7 +162,10 @@
             <!-- File browser -->
             <div id="vault-browser">
                 <div id="vault-header">
-                    <h2 id="vault-title">My Vault</h2>
+                    <div style="display:flex;align-items:center;gap:12px;">
+                        <button id="btn-toggle-course-list" class="tb-btn" title="Toggle Courses Sidebar">📁 Courses ◀</button>
+                        <h2 id="vault-title">My Vault</h2>
+                    </div>
                     <div id="vault-controls">
                         <input type="text" id="vault-search" placeholder="Filter files…" autocomplete="off">
                         <div id="vault-filter-tabs">
@@ -171,6 +174,11 @@
                             <button class="ftab" data-cat="Notes">Notes</button>
                             <button class="ftab" data-cat="Images">Images</button>
                             <button class="ftab" data-cat="Slides">Slides</button>
+                            <button class="ftab" data-cat="Other">Other</button>
+                        </div>
+                        <div id="vault-action-btns">
+                            <button id="btn-upload-file" class="primary-btn" title="Upload files to vault">↑ Upload</button>
+                            <button id="btn-new-course" class="tb-btn" title="Create a new course">+ Course</button>
                         </div>
                     </div>
                 </div>
@@ -196,6 +204,7 @@
                     <button id="btn-note-open" class="tb-btn">Open ▾</button>
                     <button id="btn-note-save" class="tb-btn primary-btn">Save</button>
                     <button id="btn-note-close" class="tb-btn danger-btn">✕ Close</button>
+                    <button id="btn-toggle-sidebar" class="tb-btn" style="margin-left: auto;" title="Toggle Sidebar">📊</button>
                 </div>
                 <div id="meditor-toolbar" class="hidden">
                     <button class="ed-btn" data-cmd="bold" title="Bold"><b>B</b></button>
@@ -218,10 +227,16 @@
                             <span class="sym">≈</span><span class="sym">≠</span><span class="sym">≤</span><span class="sym">≥</span>
                         </div>
                     </div>
+                    <div class="ed-divider"></div>
+                    <button class="ed-btn ed-btn-export" id="ed-cmd-export" title="Export / Print as PDF">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                        Export PDF
+                    </button>
                 </div>
                 <div id="note-editor" contenteditable="false" placeholder="Select a course, then start writing…"></div>
             </div>
             <div id="notes-sidebar">
+                <button id="btn-close-sidebar" class="sidebar-close-btn" title="Close Sidebar">✕</button>
                 <div class="mini-card">
                     <div class="mc-label">SESSION GRAPH (7 days)</div>
                     <canvas id="session-graph-mini" width="260" height="100"></canvas>
@@ -368,7 +383,60 @@
 
 </main>
 
-<!-- ── FILE PREVIEW MODAL ─────────────────────────────────────────── -->
+<!-- ── UPLOAD FILE MODAL ────────────────────────────────────────── -->
+<div id="upload-modal" class="modal hidden">
+    <div class="modal-box" style="max-width:500px;">
+        <h3>Upload to Vault</h3>
+        <div class="modal-field">
+            <label>Course</label>
+            <select id="upload-course-select"></select>
+        </div>
+        <div class="modal-field">
+            <label>Category</label>
+            <select id="upload-category-select">
+                <option value="auto">Auto-detect</option>
+                <option value="PDFs">PDFs</option>
+                <option value="Notes">Notes</option>
+                <option value="Slides">Slides</option>
+                <option value="Images">Images</option>
+                <option value="Other">Other</option>
+            </select>
+        </div>
+        <div class="modal-field">
+            <label>Files</label>
+            <div id="upload-drop-zone" class="upload-drop-zone">
+                <span id="upload-drop-label">Click or drag files here</span>
+                <input type="file" id="upload-file-input" multiple style="display:none;">
+            </div>
+            <div id="upload-file-list" class="upload-file-list"></div>
+        </div>
+        <div id="upload-progress-wrap" class="hidden">
+            <div id="upload-vault-bar-track"><div id="upload-vault-bar"></div></div>
+            <div id="upload-vault-status"></div>
+        </div>
+        <div class="modal-actions">
+            <button id="btn-upload-cancel" class="tb-btn">Cancel</button>
+            <button id="btn-upload-submit" class="primary-btn">Upload All</button>
+        </div>
+    </div>
+</div>
+
+<!-- ── CREATE COURSE MODAL ───────────────────────────────────────── -->
+<div id="course-modal" class="modal hidden">
+    <div class="modal-box">
+        <h3>New Course</h3>
+        <p style="color:#888;font-size:13px;margin-bottom:16px;">Creates the course folder with all category sub-folders (Notes, PDFs, Slides, Images, Other).</p>
+        <div class="modal-field">
+            <label>Course Name</label>
+            <input type="text" id="course-name-input" class="form-control" placeholder="e.g. Database Systems" autocomplete="off">
+        </div>
+        <div class="modal-actions">
+            <button id="btn-course-cancel" class="tb-btn">Cancel</button>
+            <button id="btn-course-create" class="primary-btn">Create Course</button>
+        </div>
+    </div>
+</div>
+
 <div id="preview-modal" class="modal hidden">
     <div id="preview-box">
         <div id="preview-header">
@@ -382,6 +450,9 @@
         <div id="preview-body"></div>
     </div>
 </div>
+
+<!-- ── NSERVER PRINT DOCUMENT (populated on export) ─────────────────── -->
+<div id="ns-print-doc"></div>
 
 <!-- ── TOAST ─────────────────────────────────────────────────────── -->
 <div id="toast-container"></div>

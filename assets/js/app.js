@@ -119,8 +119,13 @@ function renderFileList(container, files, compact=false) {
     files.forEach(f => {
         const card = document.createElement('div');
         card.className = 'file-card';
+        const coverSrc = `api.php?action=cover&id=${f.id}`;
+        const fallbackIcon = catIcon(f.category);
         card.innerHTML = `
-            <div class="file-card-icon">${catIcon(f.category)}</div>
+            <div class="file-card-thumb">
+                <img class="file-card-cover" src="${coverSrc}" alt="cover" onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';" />
+                <div class="file-card-icon" style="display:none;">${fallbackIcon}</div>
+            </div>
             <div class="file-card-info">
                 <div class="file-card-name">${fmtName(f.name || '')}</div>
                 <div class="file-card-meta">${f.category} &bull; ${fmtDate(f.created_at)}</div>
@@ -192,6 +197,24 @@ function renderVaultPage() {
     $('vnext').disabled = vaultPage >= pages - 1;
 }
 
+// ── TOGGLE VAULT COURSE SIDEBAR ─────────────────────────────────────
+const btnToggleCourseList = $('btn-toggle-course-list');
+const vaultSidebar = $('vault-sidebar');
+
+if (btnToggleCourseList && vaultSidebar) {
+    const isCollapsed = localStorage.getItem('nserver_vault_collapsed') === 'true';
+    if (isCollapsed) {
+        vaultSidebar.classList.add('collapsed');
+        btnToggleCourseList.textContent = '📁 Courses ▶';
+    }
+
+    btnToggleCourseList.addEventListener('click', () => {
+        const collapsed = vaultSidebar.classList.toggle('collapsed');
+        btnToggleCourseList.textContent = collapsed ? '📁 Courses ▶' : '📁 Courses ◀';
+        localStorage.setItem('nserver_vault_collapsed', collapsed ? 'true' : 'false');
+    });
+}
+
 $('vault-search').addEventListener('input', filterVault);
 $('vprev').addEventListener('click', () => { vaultPage--; renderVaultPage(); });
 $('vnext').addEventListener('click', () => { vaultPage++; renderVaultPage(); });
@@ -229,10 +252,29 @@ function openFile(f) {
     body.innerHTML = '';
     modal.classList.remove('hidden');
     const url = `api.php?action=serve_file&id=${f.id}`;
+    const ext = (f.name || '').split('.').pop().toLowerCase();
+    const officeExts = ['doc','docx','odt','ppt','pptx','odp','pps','ppsx'];
+
     if (f.category === 'Images') {
         body.innerHTML = `<img src="${url}" style="max-width:100%;max-height:100%;object-fit:contain;padding:20px;">`;
-    } else if (f.category === 'PDFs') {
+    } else if (f.category === 'PDFs' || ext === 'pdf') {
         body.innerHTML = `<iframe src="${url}" style="width:100%;height:100%;border:none;"></iframe>`;
+    } else if (f.category === 'Slides' || officeExts.includes(ext)) {
+        const convertUrl = `api.php?action=convert&id=${f.id}`;
+        body.innerHTML = `
+            <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;color:#aaa;gap:16px;">
+                <div class="spin" style="width:36px;height:36px;border:3px solid rgba(255,255,255,0.1);border-top-color:var(--accent);border-radius:50%;animation:spin 0.8s linear infinite;"></div>
+                <div style="font-size:14px;font-weight:500;">Converting document for browser reading…</div>
+            </div>`;
+        fetch(convertUrl).then(res => {
+            if (res.ok && res.headers.get('content-type')?.includes('pdf')) {
+                body.innerHTML = `<iframe src="${convertUrl}" style="width:100%;height:100%;border:none;"></iframe>`;
+            } else {
+                body.innerHTML = `<div class="empty-state" style="padding-top:60px">Could not preview document.<br><a href="${url}" target="_blank" style="color:#a78bfa">Download / Open file ↗</a></div>`;
+            }
+        }).catch(() => {
+            body.innerHTML = `<iframe src="${convertUrl}" style="width:100%;height:100%;border:none;"></iframe>`;
+        });
     } else if (f.category === 'Notes') {
         api({action:'note_content', id:f.id}).then(d => {
             body.innerHTML = `<pre>${escHtml(d.content||'')}</pre>`;
@@ -277,7 +319,12 @@ async function loadRecentNotes() {
         `<li data-id="${n.id}" data-path="${n.path}" data-course="${n.course}">${fmtName(n.name||'')}</li>`
     ).join('');
     list.querySelectorAll('li').forEach(li => {
-        li.addEventListener('click', () => openNote(+li.dataset.id, li.dataset.course));
+        li.addEventListener('click', () => {
+            openNote(+li.dataset.id, li.dataset.course);
+            if (window.innerWidth <= 1024) {
+                $('notes-sidebar').classList.remove('expanded');
+            }
+        });
     });
 }
 
@@ -336,6 +383,32 @@ $('btn-note-open').addEventListener('click', async () => {
 document.addEventListener('click', e => {
     if (!$('btn-note-open').contains(e.target)) $('open-note-dropdown').classList.add('hidden');
 });
+
+$('btn-toggle-sidebar').addEventListener('click', (e) => {
+    e.stopPropagation(); // prevent immediate click-outside handler trigger
+    const sb = $('notes-sidebar');
+    if (window.innerWidth <= 1024) {
+        sb.classList.toggle('expanded');
+        sb.classList.remove('collapsed');
+    } else {
+        sb.classList.toggle('collapsed');
+        sb.classList.remove('expanded');
+    }
+});
+
+$('btn-close-sidebar').addEventListener('click', () => {
+    $('notes-sidebar').classList.remove('expanded');
+});
+
+document.addEventListener('click', e => {
+    const sb = $('notes-sidebar');
+    const toggleBtn = $('btn-toggle-sidebar');
+    if (sb.classList.contains('expanded') && !sb.contains(e.target) && !toggleBtn.contains(e.target)) {
+        sb.classList.remove('expanded');
+    }
+});
+
+
 
 async function openNote(id, course = '') {
     const d = await api({action:'note_content', id});
@@ -636,6 +709,182 @@ $('btn-empty-bin').addEventListener('click', async () => {
     toast(`Deleted ${r.deleted||0} items`); loadBin();
 });
 
+
+// ── UPLOAD & COURSE MODAL LOGIC ──────────────────────────────────────────
+let uploadQueue = [];
+
+// Populate courses in dropdowns
+async function populateCourseDropdowns() {
+    const courses = await api({action: 'courses'});
+    const ups = $('upload-course-select');
+    if (ups) {
+        ups.innerHTML = courses.map(c => `<option value="${c}">${c}</option>`).join('');
+    }
+}
+
+// Show/Hide Modals
+$('btn-new-course').addEventListener('click', () => {
+    $('course-name-input').value = '';
+    $('course-modal').classList.remove('hidden');
+});
+$('btn-course-cancel').addEventListener('click', () => $('course-modal').classList.add('hidden'));
+
+$('btn-upload-file').addEventListener('click', async () => {
+    await populateCourseDropdowns();
+    uploadQueue = [];
+    renderUploadQueue();
+    $('upload-progress-wrap').classList.add('hidden');
+    $('upload-vault-bar').style.width = '0%';
+    $('upload-vault-status').textContent = '';
+    $('upload-modal').classList.remove('hidden');
+});
+$('btn-upload-cancel').addEventListener('click', () => $('upload-modal').classList.add('hidden'));
+
+// Create Course
+$('btn-course-create').addEventListener('click', async () => {
+    const name = $('course-name-input').value.trim();
+    if (!name) { toast('Course name is required', 'error'); return; }
+    try {
+        const res = await post('create_course', { name });
+        if (res.error) {
+            toast(res.error, 'error');
+        } else {
+            toast(`Course "${res.name}" created ✓`);
+            $('course-modal').classList.add('hidden');
+            loadCourses(); // reload sidebar
+        }
+    } catch (e) {
+        toast('Connection failed', 'error');
+    }
+});
+
+// Drop Zone & File Selection
+const dropZone = $('upload-drop-zone');
+const fileInput = $('upload-file-input');
+
+dropZone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', (e) => {
+    addFilesToQueue(e.target.files);
+    fileInput.value = '';
+});
+
+['dragenter', 'dragover'].forEach(name => {
+    dropZone.addEventListener(name, (e) => {
+        e.preventDefault();
+        dropZone.classList.add('dragover');
+    });
+});
+['dragleave', 'drop'].forEach(name => {
+    dropZone.addEventListener(name, (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+    });
+});
+dropZone.addEventListener('drop', (e) => {
+    if (e.dataTransfer.files) {
+        addFilesToQueue(e.dataTransfer.files);
+    }
+});
+
+function addFilesToQueue(files) {
+    for (let f of files) {
+        // Prevent duplicate in queue
+        if (!uploadQueue.some(x => x.name === f.name && x.size === f.size)) {
+            uploadQueue.push(f);
+        }
+    }
+    renderUploadQueue();
+}
+
+function renderUploadQueue() {
+    const list = $('upload-file-list');
+    list.innerHTML = '';
+    uploadQueue.forEach((f, idx) => {
+        const item = document.createElement('div');
+        item.className = 'upload-file-item';
+        let sz = f.size + ' B';
+        if (f.size > 1024*1024) sz = (f.size / (1024*1024)).toFixed(2) + ' MB';
+        else if (f.size > 1024) sz = (f.size / 1024).toFixed(2) + ' KB';
+
+        item.innerHTML = `
+            <div>
+                <span class="file-name">${f.name}</span>
+                <span class="file-size">(${sz})</span>
+            </div>
+            <button class="remove-btn" onclick="removeQueueItem(${idx})">✕</button>
+        `;
+        list.appendChild(item);
+    });
+}
+
+window.removeQueueItem = (idx) => {
+    uploadQueue.splice(idx, 1);
+    renderUploadQueue();
+};
+
+// Upload Action
+$('btn-upload-submit').addEventListener('click', async () => {
+    if (uploadQueue.length === 0) {
+        toast('No files selected', 'error');
+        return;
+    }
+    const course = $('upload-course-select').value;
+    const category = $('upload-category-select').value;
+    if (!course) {
+        toast('Please select a course first', 'error');
+        return;
+    }
+
+    const wrap = $('upload-progress-wrap');
+    const bar = $('upload-vault-bar');
+    const status = $('upload-vault-status');
+
+    wrap.classList.remove('hidden');
+    $('btn-upload-submit').disabled = true;
+    $('btn-upload-cancel').disabled = true;
+
+    let successCount = 0;
+    for (let i = 0; i < uploadQueue.length; i++) {
+        const file = uploadQueue[i];
+        status.textContent = `Uploading (${i + 1}/${uploadQueue.length}): ${file.name}...`;
+        bar.style.width = `${(i / uploadQueue.length) * 100}%`;
+
+        const fd = new FormData();
+        fd.append('course', course);
+        fd.append('category', category);
+        fd.append('file', file);
+
+        try {
+            const r = await fetch('api.php?action=upload_file', {
+                method: 'POST',
+                body: fd
+            });
+            const res = await r.json();
+            if (res.success) {
+                successCount++;
+            } else {
+                toast(`Failed to upload ${file.name}: ${res.error || 'Unknown error'}`, 'error');
+            }
+        } catch (e) {
+            toast(`Error uploading ${file.name}`, 'error');
+        }
+    }
+
+    bar.style.width = '100%';
+    status.textContent = 'Upload sequence completed!';
+    toast(`Successfully uploaded ${successCount} of ${uploadQueue.length} files ✓`);
+
+    setTimeout(() => {
+        $('upload-modal').classList.add('hidden');
+        $('btn-upload-submit').disabled = false;
+        $('btn-upload-cancel').disabled = false;
+        // Refresh vault
+        if (typeof activeCourse !== 'undefined') {
+            loadVaultFiles(activeCourse);
+        }
+    }, 1200);
+});
+
 // ── INIT ──────────────────────────────────────────────────────────────────
 loadDashboard();
 
@@ -655,10 +904,122 @@ hamburger.addEventListener('click', toggleDrawer);
 drawerClose.addEventListener('click', toggleDrawer);
 backdrop.addEventListener('click', toggleDrawer);
 
-// Close drawer when a nav item is clicked (mobile friendly)
+// ── CLOSE DRAWER WHEN NAV ITEM CLICKED ──────────────────────────────────
 document.querySelectorAll('.nav-item').forEach(el => {
     el.addEventListener('click', () => {
         if (sidebar.classList.contains('open')) toggleDrawer();
         $('header-view-label').textContent = el.querySelector('.nav-label').textContent;
+    });
+});
+
+// ── EXPORT / PRINT AS PDF ─────────────────────────────────────────────────
+$('ed-cmd-export').addEventListener('click', () => {
+    const editor = $('note-editor');
+    if (!editor || editor.getAttribute('contenteditable') === 'false') {
+        toast('Open a note first to export it', 'error');
+        return;
+    }
+    const htmlContent = editor.innerHTML.trim();
+    if (!htmlContent || htmlContent === '<br>') {
+        toast('Nothing to export — note is empty', 'error');
+        return;
+    }
+
+    // Gather meta
+    const course   = $('note-course-select').value || 'Uncategorized';
+    const dateStr  = new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' });
+
+    // Extract title: first heading or first non-empty text line
+    const tempDiv = document.createElement('div');
+    tempDiv.innerHTML = htmlContent;
+    const firstHeading = tempDiv.querySelector('h1, h2, h3');
+    const noteTitle = firstHeading
+        ? firstHeading.textContent.trim()
+        : (tempDiv.textContent.trim().split('\n')[0].slice(0, 60) || 'Untitled Note');
+
+    // Build the wrapped content with page-break-avoid on block elements
+    // Clone the content, add page-break hints
+    const contentClone = tempDiv.cloneNode(true);
+    contentClone.querySelectorAll('h1, h2, h3, pre, blockquote').forEach(el => {
+        el.style.pageBreakInside = 'avoid';
+        el.style.breakInside     = 'avoid';
+    });
+    // Prevent widow headings: keep heading with next sibling
+    contentClone.querySelectorAll('h1, h2, h3').forEach(el => {
+        el.style.pageBreakAfter = 'avoid';
+        el.style.breakAfter     = 'avoid';
+    });
+
+    const printDoc = $('ns-print-doc');
+    printDoc.innerHTML = `
+<div class="ns-pdf-root">
+
+  <!-- HEADER -->
+  <div class="ns-pdf-header">
+    <div class="ns-pdf-header-inner">
+      <div class="ns-pdf-brand">
+        <div class="ns-pdf-brand-icon">⬡</div>
+        <div class="ns-pdf-brand-text">
+          <div class="ns-pdf-brand-name">NServer</div>
+          <div class="ns-pdf-brand-tagline">Study Hub · Document Export</div>
+        </div>
+      </div>
+      <div class="ns-pdf-meta-panel">
+        <div class="ns-pdf-meta-row">
+          <span class="ns-pdf-meta-label">Title</span>
+          <span class="ns-pdf-meta-value">${escHtml(noteTitle)}</span>
+        </div>
+        <div class="ns-pdf-meta-row">
+          <span class="ns-pdf-meta-label">Course</span>
+          <span class="ns-pdf-meta-value">${escHtml(course)}</span>
+        </div>
+        <div class="ns-pdf-meta-row">
+          <span class="ns-pdf-meta-label">Date</span>
+          <span class="ns-pdf-meta-value">${dateStr}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="ns-pdf-header-rule"></div>
+
+  <!-- BODY -->
+  <div class="ns-pdf-body">
+    <div class="ns-pdf-content-start">
+      <span class="ns-pdf-content-label">Note Content</span>
+      <div class="ns-pdf-content-rule"></div>
+    </div>
+    <div class="ns-pdf-content">
+      ${contentClone.innerHTML}
+    </div>
+    <div class="ns-pdf-content-end">
+      <div class="ns-pdf-content-rule" style="background:linear-gradient(90deg,rgba(124,58,237,0.05) 0%,rgba(124,58,237,0.25) 100%);"></div>
+      <span class="ns-pdf-content-label">End of Note</span>
+    </div>
+  </div>
+
+  <!-- FOOTER -->
+  <div class="ns-pdf-footer">
+    <div class="ns-pdf-footer-brand">
+      <div class="ns-pdf-footer-icon">⬡</div>
+      NServer Study Hub
+    </div>
+    <span>Generated by NServer &copy; 2026 &nbsp;&bull;&nbsp; ${escHtml(course)}</span>
+    <span>nserver.mphatic.local</span>
+  </div>
+
+</div>`;
+
+    // Show the print doc, trigger print, then hide it
+    printDoc.style.display = 'block';
+
+    // Small delay allows browser to render styles before print dialog
+    requestAnimationFrame(() => {
+        setTimeout(() => {
+            window.print();
+            // After print dialog closes, hide the doc again
+            setTimeout(() => {
+                printDoc.style.display = 'none';
+            }, 500);
+        }, 120);
     });
 });
